@@ -28,10 +28,14 @@ uri = URI("https://www.payam-resan.com/api/V3/SendTokenSingle")
 uri.query = URI.encode_www_form(query)
 
 answer = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 30, read_timeout: 30) do |http|
-  http.get(uri.request_uri)
+  http.get(uri.request_uri, "source-app" => "fsc-ruby")
 end
 
 response = JSON.parse(answer.body)
+
+unless response.is_a?(Hash) && [true, false].include?(response["Success"])
+  abort("ساختار پاسخ وب‌سرویس معتبر نیست.")
+end
 
 unless response["Success"]
   abort("ناموفق. کد #{response['ErrorCode']}: #{response['Error']}")

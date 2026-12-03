@@ -28,10 +28,14 @@ payload = {
 uri = URI("https://www.payam-resan.com/api/V3/SendTokenSingleConcatParam")
 
 answer = Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 30, read_timeout: 30) do |http|
-  http.post(uri.path, JSON.generate(payload), "Content-Type" => "application/json; charset=utf-8")
+  http.post(uri.path, JSON.generate(payload), "Content-Type" => "application/json; charset=utf-8", "source-app" => "fsc-ruby")
 end
 
 response = JSON.parse(answer.body)
+
+unless response.is_a?(Hash) && [true, false].include?(response["Success"])
+  abort("ساختار پاسخ وب‌سرویس معتبر نیست.")
+end
 
 unless response["Success"]
   abort("ناموفق. کد #{response['ErrorCode']}: #{response['Error']}")
