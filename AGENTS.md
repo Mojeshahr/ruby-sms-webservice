@@ -1,12 +1,16 @@
 # Working with this repository
 
 You are looking at runnable Ruby examples for the **Payam Resan** SMS web
-service (`www.payam-resan.com`, API V3), an Iranian SMS provider. Someone is
+service (`www.payam-resan.com`, APIs V3 and V4), an Iranian SMS provider. Someone is
 probably asking you to add SMS to their project.
 
 Copy the example that matches the method, adapt it, and keep the rules below.
 They are not style preferences — each one is a bug that this service produces if
 you ignore it.
+
+The numbered rules below describe V3. See the V4 section for that version's
+field names, endpoints and behavior. Both versions use the same standalone
+Ruby transport, without dependencies or a shared client.
 
 ## Start here
 
@@ -31,7 +35,7 @@ Drop the flag and the request goes out in plaintext to port 443 — which, on th
 
 ```ruby
 Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 30, read_timeout: 30) do |http|
-  http.post(uri.path, JSON.generate(payload), "Content-Type" => "application/json; charset=utf-8")
+  http.post(uri.path, JSON.generate(payload), "Content-Type" => "application/json; charset=utf-8", "source-app" => "fsc-ruby")
 end
 ```
 
@@ -40,11 +44,16 @@ Note also which URI part each verb wants: POST takes `uri.path`, GET takes
 
 ## Rule 2: `Success`, never the HTTP status
 
-The service answers `200` to everything, including a wrong key, an empty account
-and a malformed body. `answer.code` proves nothing.
+All V3 operations document `200`, `429` and `default` responses. HTTP `200`
+alone does not prove success. Other HTTP responses may lack the normal envelope.
+Validate the JSON response hash and boolean `Success` flag before reading fields.
 
 ```ruby
 response = JSON.parse(answer.body)
+
+unless response.is_a?(Hash) && [true, false].include?(response["Success"])
+  abort("ساختار پاسخ وب‌سرویس معتبر نیست.")
+end
 
 unless response["Success"]
   abort("ناموفق. کد #{response['ErrorCode']}: #{response['Error']}")
@@ -102,6 +111,7 @@ you do not know whether the message was sent — see Rule 7 before retrying.
 |---|---|---|
 | one text to many people | `SendBulk` | `send-bulk.rb` |
 | a different text per person | `SendMultiple` | `send-multiple.rb` |
+| a template with semicolon parameters | `SendTokenSingleConcatParam` | `send-token-single-concat-param` example |
 | a one-time password or code | `SendTokenSingle` | `send-token-single.rb` |
 | a template to many people | `SendTokenMulti` | `send-token-multi.rb` |
 | delivery status | `StatusByUserTraceId` | `status-by-user-trace-id.rb` |
@@ -125,9 +135,9 @@ error `100`, resending blind may send twice; `StatusByUserTraceId` is the only
 safe way to learn whether the message was registered. `StatusCode` of `8` there
 means the id is not in the account, so it is safe to send again.
 
-`SendTokenSingle` is the exception: it has no such input, so its `UserTraceId`
-comes back null. If a trace id is needed for an OTP, use `SendTokenMulti` with a
-single recipient.
+`SendTokenSingle` and `SendTokenSingleConcatParam` have no such input, so their
+`UserTraceId` comes back null. If a trace id is needed for an OTP, use
+`SendTokenMulti` with a single recipient.
 
 `JSON.generate` emits UTF-8 as it is, so Persian text goes out readable and
 needs no re-encoding pass. `URI.encode_www_form` encodes the query exactly once
@@ -154,21 +164,64 @@ which is Persian prose meant for humans and can change.
 
 ## Rule 10: `GetInbox` consumes what it returns
 
-The service hands over each incoming message **once**. Never call it from a
-controller: every request consumes unread messages permanently. It belongs in a
-scheduled job that writes straight to the database.
+Each `GetInbox` call retrieves the current entire inbox and permanently removes
+the returned messages. A later call cannot retrieve them again. Never call it
+from a controller: every request consumes unread messages permanently. It belongs
+in a scheduled job that writes straight to the database.
 
 The sender field is called `Form`, not `From`. That is the service's spelling,
 not a typo in the example.
 
 ## Testing without spending credit
 
-Replace `V3` with `V3SandBox` in the URL. No message is sent and no credit is
-spent. `TokenList` is the one exception the sandbox does not implement.
+Replace `V3` with `V3SandBox` in a copy of the example's URL. No message is sent
+and no credit is spent. `TokenList` returns simulated templates there; use
+production to retrieve the account's real templates.
 
-The sandbox is a simulator, not a mirror of the account: credit is always
-`1234567`, sender lines are invented, and **it accepts any key**. Success there
-proves nothing about the user's real key.
+The sandbox is a simulator, not a mirror of the account: credit and sender
+lines are simulated, and **it accepts any key**. Success there proves nothing
+about the user's real key.
+
+## V4 examples
+
+The 26 examples in `examples/v4/` are standalone Ruby scripts using
+`Net::HTTP.start`, TLS, timeouts, JSON, `ENV.fetch` and `abort`.
+Start with `ruby examples/v4/get-account-info.rb` to check the key and connection
+without sending. Every V3 and V4 request carries the
+optional `source-app: fsc-ruby` header, not a JSON or query parameter.
+
+- Production base: `https://www.payam-resan.com/uapi/v4`. Preserve exact path
+  casing, including lowercase `phonebook/` and `campaign/` paths.
+- JSON uses camelCase string keys: `apiKey`, `templateKey`, `destination`,
+  `p1`–`p10` or `p`. The two template GET variants use `ApiKey`, `TemplateKey`,
+  `Destination`, `P1`–`P10` or `P`. Prefer POST.
+- Validate `success`, `errorCode`, `error`, `moreInfo` and `result`, then check
+  `success` and the result's array/object type. All operations document `200`,
+  `429` and `default`; HTTP errors may lack the normal envelope.
+- Message, tracking, group and campaign ids are strings, including status
+  request arrays. Do not convert them to integers. Phone numbers remain numeric.
+- `Send` and `SendBulk` both use POST and the same schemas. `SendOtp` and
+  `SendVoiceOtp` accept 4–8 digit codes without a dedicated template; voice
+  also supports landlines. API error `20` means the daily/nightly OTP quota is
+  exhausted, distinct from HTTP `429` throttling.
+- `GetToken` lists templates; it does not create login tokens. Status `2` is
+  approved; `1` is pending, `3` rejected and `4` permanently rejected. The
+  single-template methods have no tracking input; use `SendTokenMulti` when needed.
+- V4 inbox messages use `from` and become read when returned. Persist them in
+  a background job.
+- Times are local to Tehran (`UTC+03:30`), without `Z` or offset. Use
+  `YYYY-MM-DDTHH:mm:ss` with optional fractions, except inbox `time`, which
+  uses `yyyy-MM-dd HH:mm:ss`. `sendTime: null` means immediate sending.
+- Draft creation estimates costs without sending; finalization retains a
+  failed draft, while failed `campaign/submit` deletes it. Campaign recipient
+  codes differ from delivery codes. Wait for `recipientsSeeded: true`, then
+  request pages `1` through `totalPages`. Costs are rials; `reducedCredit` is
+  deducted credit minus refunded credit.
+
+V4 sandbox base: `https://www.payam-resan.com/uapi/v4/sandbox`. Change the base
+only in a copy of an example. `SendMultiple` is unsupported there; `404`/`405`
+is not a successful check. Sandbox success does not prove production key
+validity, permissions or live delivery.
 
 ## Where the authoritative answers are
 

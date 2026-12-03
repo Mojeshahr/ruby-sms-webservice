@@ -31,9 +31,11 @@ Request hashes use `"ApiKey" => …`, not the `ApiKey:` symbol shorthand. The
 service is case-sensitive about its PascalCase names, and `JSON.parse` hands
 back string keys anyway, so both halves of every example read the same way. A
 file that builds with symbols and reads with strings teaches a mismatch.
+V4 POST fields use camelCase (`"apiKey"`); its two template GET variants use
+`"ApiKey"`, `"TemplateKey"`, `"Destination"`, and `"P1"`–`"P10"` or `"P"`.
 
 `JSON.generate` emits UTF-8 as-is, so Persian text goes out readable rather
-than as `ک` escapes. Nothing here needs a re-encoding pass on top of it.
+than as `\uXXXX` escapes. Nothing here needs a re-encoding pass on top of it.
 
 ## Rule three: the examples are the documentation
 
@@ -50,15 +52,20 @@ Two consequences:
   `status-by-user-trace-id.rb`. A path with two variants gets two files, the
   plain name for `POST` and a `-get` suffix for `GET`.
 
-The full contract lives in the `handbook` repository, section `docs-site`, file
-`code-samples.md`.
+The API reference is available at [docs.payam-resan.com](https://docs.payam-resan.com).
 
-## Rule four: check Success, never the status code
+## Rule four: validate the response and check its success flag
 
-The service answers `200` to everything, including a wrong key and an empty
-account, so `answer.code` proves nothing:
+All V3 and V4 operations document `200`, `429` and `default` responses.
+HTTP `200` alone does not prove success; other HTTP responses may lack the
+normal JSON envelope. `JSON.parse` raises on invalid JSON. Validate the hash
+and boolean flag before reading the result:
 
 ```ruby
+unless response.is_a?(Hash) && [true, false].include?(response["Success"])
+  abort("ساختار پاسخ وب‌سرویس معتبر نیست.")
+end
+
 unless response["Success"]
   abort("ناموفق. کد #{response['ErrorCode']}: #{response['Error']}")
 end
@@ -66,6 +73,16 @@ end
 
 `abort` writes to stderr and exits `1`, which is what a reader wants when the
 file is run from a shell.
+
+V4 uses `success`, `errorCode`, `error`, `moreInfo` and `result`. Check the
+envelope keys and the result's documented array/object type. Preserve the
+existing `Net::HTTP.start`, TLS, 30-second timeouts and `ENV.fetch` patterns;
+do not introduce a shared client or dependencies. Transport and JSON errors
+continue to raise rather than being mistaken for API failures.
+
+Every request includes the optional `source-app: fsc-ruby` header, including
+GET requests. Keep it out of the JSON body and query string. It identifies
+the example application and is not authentication.
 
 ## Rule five: a version is a folder
 
@@ -85,16 +102,37 @@ one. Example numbers are `9121112222` upward and the example key is
 | Path | What it holds |
 |---|---|
 | `examples/v3/` | one self-contained file per service operation |
+| `examples/v4/` | 26 self-contained operation files, including two GET variants |
 | `.env.example` | the environment variables the examples read |
+
+## V4 contract
+
+- Use `https://www.payam-resan.com/uapi/v4` and the exact operation path;
+  phonebook and campaign paths are lowercase. `Send` and `SendBulk` both use
+  POST with the same request and response schemas.
+- Keep message, tracking, group and campaign ids as strings, including status
+  request arrays. Sender and destination numbers remain integers.
+- The V4 inbox sender field is `from`; V3 uses `Form`. Persist V4 inbox
+  messages in a background job because returned messages are marked read.
+- API error `20` is V4's daily/nightly OTP quota; HTTP `429` is request
+  throttling. Do not copy V3's error-code meanings into V4.
+- Times are Tehran local time (`UTC+03:30`) without `Z` or an offset.
+  `sendTime: null` means immediate sending. Campaign pages start at `1`;
+  wait for `recipientsSeeded: true` before querying campaign recipients.
+  Their status codes differ from delivery status codes.
 
 ## Before every commit
 
 ```bash
-for f in examples/v3/*.rb; do ruby -c "$f" >/dev/null || echo "FAILED $f"; done
+for f in examples/v3/*.rb examples/v4/*.rb; do ruby -c "$f" || exit 1; done
 ```
 
-Point them at `api/V3SandBox/` before running one for real, so no message goes
-out.
+For live checks, copy the selected example and replace the base portion of its
+URI with `https://www.payam-resan.com/api/V3SandBox` for V3 or
+`https://www.payam-resan.com/uapi/v4/sandbox` for V4. Keep production URLs in
+the original examples. V3 `TokenList` returns simulated templates; V4
+`SendMultiple` is unsupported in the sandbox. HTTP `404`/`405` is not a passing
+test. Sandbox success does not validate production keys, permissions or delivery.
 
 ## Git
 
